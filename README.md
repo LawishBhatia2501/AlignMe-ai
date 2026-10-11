@@ -50,7 +50,13 @@ The goal is to make posture awareness more accessible by developing a user-frien
 * Git and GitHub
 * Visual Studio Code
 * Vercel
-* Lovable
+
+### Python Libraries and Machine Learning
+
+* OpenCV
+* MediaPipe
+* RandomForest Classifier
+* Scikit-Learn
 
 ## Project Structure
 
