@@ -6,12 +6,12 @@
 
 ## About the project
 
-AlignMe uses MediaPipe Pose in the browser to estimate sitting posture from a webcam. Set a comfortable baseline, choose when reminders appear and review how your sessions change over time. You can use the monitor without an account or additional hardware.
+AlignMe uses MediaPipe Pose and Face Detection in your browser to give feedback on the parts of your body the webcam can see. Set a comfortable baseline, choose when reminders appear and review how your sessions change over time. You can use the monitor without an account or additional hardware.
 
 ## Try a session
 
-1. Choose **Start monitoring** and **Enable camera**. Face the camera with both ears, shoulders and hips visible. Use good lighting and a level camera.
-2. Select **Calibrate** and sit comfortably upright for four seconds. You can recalibrate after moving your camera. Until calibration finishes, standard thresholds apply.
+1. Choose **Start monitoring** and **Enable camera**. Sit naturally in good light with a level camera. The monitor adapts to close-ups, laptop views and wider shots. Your hips can stay behind the desk.
+2. Select **Calibrate** and sit comfortably upright for four seconds. You can recalibrate after moving your camera. Calibration personalizes only the checks that stay visible. Other checks use standard thresholds.
 3. Open **Settings** to change sensitivity, sound, the duration of a sustained deviation, the reminder interval and movement breaks. Keep the tab visible while working. Pausing or hiding the tab releases the camera.
 4. After at least one tracked second, choose **End session**. Download readings or a summary as CSV before leaving. Select **Save session** to keep the summary.
 5. Open **Progress** to compare today, the past seven days and the past 30 days. Expand a session for details, delete individual summaries or export the history.
@@ -20,24 +20,37 @@ AlignMe uses MediaPipe Pose in the browser to estimate sitting posture from a we
 
 ## How the monitor works
 
-The [camera hook](src/hooks/useCamera.ts) processes video locally. [Measurement and classification](src/utils/postureClassifier.ts) use pixel coordinates to correct for the frame aspect ratio. The back angle connects the midpoints of the ears, shoulders and hips. The shoulder gap is the vertical difference between shoulders as a percentage of frame height. The neck angle is displayed for reference.
+The [camera hook](src/hooks/useCamera.ts) runs locally and draws connections only between visible landmarks. The [measurement rules](src/utils/postureClassifier.ts) use pixel coordinates to account for different frame shapes. The label on the preview identifies the current view, and unavailable values stay blank in the readings CSV.
 
-| Default setting | Back angle | Shoulder gap |
+| Visible area | What AlignMe can measure |
+| --- | --- |
+| Face | Sideways head tilt from the line between the eyes or ears. If pose tracking loses the body, a local face detector can measure the eyes of a single face. |
+| Shoulders | Vertical gap between shoulders as a percentage of frame height. |
+| Head and shoulders | Horizontal distance from head center to shoulder center as a percentage of shoulder width. |
+| Shoulders and hips | Torso lean from vertical. Visible ears add the back angle through the ear, shoulder and hip midpoints. |
+| Side view | Angle through a visible ear, shoulder and hip on the same side. |
+| Elbows and knees | Joint angles for reference when the three landmarks around a joint are in view. Neck and limb angles never affect the score. |
+
+### Default scoring thresholds
+
+| Check | Good | Okay |
 | --- | --- | --- |
-| Good | At least 155° | Below 4% |
-| Okay | At least 135° | Below 7% |
-| Adjust | Remaining valid readings | |
+| Back or side alignment | At least 155° | At least 135° |
+| Shoulder gap | Below 4% | Below 7% |
+| Head tilt | Below 7° | Below 14° |
+| Head offset | Below 12% | Below 22% |
+| Torso lean | Below 8° | Below 15° |
 
-The first matching rule wins. Calibration uses a stable four-second window and adjusts the good-angle threshold to ten degrees below the baseline, with a 155° floor. It allows up to 1.5 additional percentage points of shoulder gap. Strict and relaxed modes shift the angle thresholds by five degrees and the gap thresholds by one percentage point.
+Each available check uses the first matching threshold. The most pronounced deviation sets the label for that reading. A reminder requires the same check to stay outside both thresholds for the selected delay. These are adjustable visual cues based on a two-dimensional image. A face-only view cannot measure your back or how far forward you lean.
 
-The score is **100 × (good time + ½ × okay time) / tracked time**. Each reading contributes elapsed time. Missing landmarks, low visibility and long frame gaps interrupt alert streaks. Untracked time, calibration and pauses earn no score and stay out of the denominator. Older local summaries are marked as estimates because the previous version counted frames.
+The score is **100 × (good time + ½ × okay time) / tracked time**. Each reading contributes elapsed time. A missing landmark removes only the checks that depend on it. Without a reliable scored check, the timer and reminders pause. Saved summaries show how long the score relied on a partial view without a full back measurement. Untracked time, calibration and pauses earn no score and stay out of the denominator. Older local summaries are marked as estimates because the previous version counted frames.
 
 Camera placement, occlusion and individual movement affect the readings. This is a personal reminder tool with no clinical validation. The [Wokwi project](https://wokwi.com/projects/444511972417725441) demonstrates an MPU6050 separately. Its readings do not affect webcam scores.
 
 ## Storage and privacy
 
 - **Guest mode** keeps summaries in browser storage. Clearing site data removes them.
-- **Accounts** sync saved summaries through [FastAPI](api/index.py) and PostgreSQL. Each summary contains a session ID, start time, tracked and untracked durations and reminder count. Camera frames and detailed readings stay in the browser.
+- **Accounts** sync saved summaries through [FastAPI](api/index.py) and PostgreSQL. Each summary contains a session ID, start time, tracked, partial-view and untracked durations and a reminder count. Camera frames and detailed readings stay in the browser.
 - Each history retains up to 500 summaries. Settings stay on the device. Signing in keeps guest history separate. Sign out to return to it.
 - Passwords use Argon2id. The API stores hashes of opaque session tokens and sets an HTTP-only cookie for up to 30 days. There is no email recovery. Keep your credentials in a password manager. You can delete the account and its summaries from the account page.
 

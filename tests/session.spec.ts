@@ -15,6 +15,31 @@ async function deterministicPose(page: Page) {
       return play.call(this);
     };
     Object.assign(window, {
+      FaceDetection: class {
+        results: (result: unknown) => void;
+        onResults(callback) {
+          this.results = callback;
+        }
+        setOptions() {}
+        async close() {}
+        async send() {
+          const face = {
+            landmarks: [
+              { x: 0.38, y: 0.3 },
+              { x: 0.62, y: 0.3 },
+            ],
+          };
+          const mode = document.documentElement.dataset.pose;
+          this.results({
+            detections:
+              mode === "fallback"
+                ? [face]
+                : mode === "multiple"
+                  ? [face, face]
+                  : [],
+          });
+        }
+      },
       Pose: class {
         results: (result: unknown) => void;
         onResults(callback) {
@@ -34,7 +59,30 @@ async function deterministicPose(page: Page) {
           points[7].y = points[8].y = 0.27;
           points[23].y = points[24].y = 0.88;
           if (mode === "low") points[11].y = 0.38;
-          this.results({ poseLandmarks: points });
+          if (
+            mode === "upper" ||
+            mode === "head" ||
+            mode === "tilt" ||
+            mode === "shoulders"
+          ) {
+            points.forEach((p, i) => {
+              p.visibility = 0;
+            });
+            if (mode !== "shoulders") {
+              points[2] = { x: 0.44, y: 0.24, visibility: 1 };
+              points[5] = {
+                x: 0.56,
+                y: mode === "tilt" ? 0.34 : 0.24,
+                visibility: 1,
+              };
+            }
+            if (mode === "upper" || mode === "shoulders")
+              points[11].visibility = points[12].visibility = 1;
+          }
+          this.results({
+            poseLandmarks:
+              mode === "fallback" || mode === "multiple" ? undefined : points,
+          });
         }
       },
     });
@@ -65,7 +113,7 @@ test("mute persists, calibration ignores missing poses and reset releases the ca
   await page.evaluate(
     () => (document.documentElement.dataset.pose = "missing"),
   );
-  await expect(page.locator(".camState")).toHaveText("Adjust framing");
+  await expect(page.locator(".camState")).toHaveText("Waiting for a person");
   await button(page, "Pause").click();
   await expect
     .poll(() => page.locator("video").evaluate((v) => v.srcObject === null))
@@ -114,6 +162,9 @@ test("a private summary follows the same account into a second browser context",
     await button(page, "Create account").click();
     await expect(page.getByText("Synced · " + username)).toBeVisible();
     await page.getByRole("link", { name: "Start monitoring" }).click();
+    await page.evaluate(
+      () => (document.documentElement.dataset.pose = "upper"),
+    );
     await button(page, "Enable camera").click();
     await button(page, "End session").click();
     await button(page, "Save session").click();
@@ -124,6 +175,7 @@ test("a private summary follows the same account into a second browser context",
     await credentials(other);
     await button(other, "Sign in").click();
     await expect(other.locator(".session")).toHaveCount(1);
+    await expect(other.locator(".statsGrid .partialTime")).toBeVisible();
     await other.goto("/account");
     await button(other, "Sign out").click();
     await expect(other.getByRole("link", { name: "Sign in" })).toBeVisible();
@@ -135,4 +187,48 @@ test("a private summary follows the same account into a second browser context",
     await other.close();
     expect(response.ok()).toBeTruthy();
   }
+});
+test("monitor adapts to close-ups and saves a partial session without inventing back values", async ({
+  page,
+}) => {
+  await deterministicPose(page);
+  await page.goto("/monitor");
+  const mode = async (value: string) =>
+    page.evaluate((v) => (document.documentElement.dataset.pose = v), value);
+  await mode("upper");
+  await button(page, "Enable camera").click();
+  const view = page.locator(".viewLabel"),
+    metrics = page.locator(".measurements");
+  await expect(view).toHaveText("Head & shoulders");
+  await expect(metrics).toContainText("Head offset");
+  await expect(
+    metrics.getByText("Back alignment", { exact: true }),
+  ).toHaveCount(0);
+  await button(page, "Calibrate").click();
+  await expect(page.getByText(/Baseline set at/)).toBeVisible();
+  await mode("shoulders");
+  await expect(view).toHaveText("Shoulders only");
+  await expect(metrics.locator(".metric")).toHaveCount(1);
+  await mode("tilt");
+  await expect(view).toHaveText("Head only");
+  await expect(page.locator(".tip")).toContainText("tilted");
+  await mode("fallback");
+  await expect(page.locator(".tip")).toContainText("Your head appears level");
+  await mode("multiple");
+  await expect(page.locator(".camState")).toHaveText("Waiting for a person");
+  await mode("head");
+  await button(page, "End session").click();
+  await expect(page.locator(".partialTime")).toBeVisible();
+  const download = page.waitForEvent("download");
+  await button(page, "Readings CSV").click();
+  const file = await download;
+  const { readFile } = await import("node:fs/promises");
+  const rows = (await readFile(await file.path(), "utf8")).trim().split("\n");
+  expect(rows.slice(1).length).toBeGreaterThan(0);
+  for (const line of rows.slice(1)) expect(line.split(",")[2]).toBe("");
+  await button(page, "Save session").click();
+  await page.getByRole("link", { name: "View progress" }).click();
+  await expect(page.locator(".statsGrid .partialTime")).toBeVisible();
+  await page.locator(".session summary").click();
+  await expect(page.locator(".session .partialTime")).toBeVisible();
 });

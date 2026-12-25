@@ -27,6 +27,8 @@ class Accounts(unittest.TestCase):
 
     def test_round_trip(self):
         summary = dict(id=str(uuid4()),date=1764119529123,good=4000,okay=123,bad=2000,missing=1000,reminders=1)
+        self.assertEqual(self.a.post("/api/sessions",json={**summary,"partial":8000}).status_code,400)
+        summary["partial"]=2000
         for _ in range(2):
             self.assertEqual(self.a.post("/api/sessions", json=summary).status_code,200)
         self.assertEqual(self.b.get("/api/sessions").json()["sessions"],[])

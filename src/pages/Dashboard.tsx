@@ -16,6 +16,7 @@ import { Score, Breakdown } from "../components/PostureStats";
 function merge(rows: Summary[]) {
   const s = fresh();
   for (const row of rows) {
+    s.partial += row.partial ?? 0;
     for (const key of ["good", "okay", "bad", "missing", "reminders"] as const)
       s[key] += row[key];
   }

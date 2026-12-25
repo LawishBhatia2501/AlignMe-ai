@@ -1,7 +1,42 @@
 import type { NormalizedLandmark } from "@mediapipe/pose";
 
 export type Status = "good" | "okay" | "bad";
-export type Reading = { back: number; shoulder: number; neck: number };
+export const metrics = {
+  back: ["Back alignment", "°", 180],
+  profile: ["Side alignment", "°", 180],
+  shoulder: ["Shoulder height gap", "%", 15],
+  tilt: ["Head tilt", "°", 45],
+  offset: ["Head offset", "%", 60],
+  torso: ["Torso lean", "°", 45],
+  neck: ["Neck reference", "°", 180],
+  leftElbow: ["Left elbow bend", "°", 180],
+  rightElbow: ["Right elbow bend", "°", 180],
+  leftKnee: ["Left knee bend", "°", 180],
+  rightKnee: ["Right knee bend", "°", 180],
+} as const;
+export type Metric = keyof typeof metrics;
+export const metricKeys = Object.keys(metrics) as Metric[];
+export type Reading = Partial<Record<Metric, number>>;
+const checks = [
+  "back",
+  "profile",
+  "shoulder",
+  "tilt",
+  "offset",
+  "torso",
+] as const;
+type Check = (typeof checks)[number];
+export function scope(r: Reading) {
+  if (r.back != null) return "Head, shoulders & torso";
+  if (r.profile != null) return "Side view";
+  if (r.torso != null) return "Torso & shoulders";
+  if (r.shoulder != null)
+    return r.offset != null || r.tilt != null
+      ? "Head & shoulders"
+      : "Shoulders only";
+  if (r.tilt != null) return "Head only";
+  return "Joint angles";
+}
 export type Settings = {
   audio: boolean;
   interval: number;
@@ -24,9 +59,10 @@ export type Summary = {
   bad: number;
   missing: number;
   reminders: number;
+  partial?: number;
   legacy?: boolean;
 };
-export type Sample = Reading & { time: number; status: Status };
+export type Sample = Reading & { time: number; status: Status | null };
 export const duration = (s: Summary) => s.good + s.okay + s.bad;
 export const score = (s: Summary) =>
   duration(s)
@@ -46,6 +82,7 @@ export function fresh(): Summary {
     okay: 0,
     bad: 0,
     missing: 0,
+    partial: 0,
     reminders: 0,
   };
 }
@@ -59,79 +96,190 @@ function angle(a: Point, b: Point, c: Point) {
   if (Math.min(Math.hypot(x, y), Math.hypot(u, v)) < 1) return NaN;
   return (Math.atan2(Math.abs(x * v - y * u), x * u + y * v) * 180) / Math.PI;
 }
+export function visible(p: NormalizedLandmark | undefined) {
+  return (
+    p &&
+    Number.isFinite(p.visibility) &&
+    p.visibility >= 0.65 &&
+    p.x >= 0 &&
+    p.x <= 1 &&
+    p.y >= 0 &&
+    p.y <= 1
+  );
+}
 export function measure(
   points: NormalizedLandmark[] | undefined,
   width: number,
   height: number,
 ): Reading | null {
-  if (
-    !points ||
-    ![7, 8, 11, 12, 23, 24].every((i) => {
-      const p = points[i];
-      return (
-        p &&
-        (p.visibility ?? 0) >= 0.65 &&
-        p.x >= 0 &&
-        p.x <= 1 &&
-        p.y >= 0 &&
-        p.y <= 1
-      );
-    })
-  )
-    return null;
+  if (!points || width <= 0 || height <= 0) return null;
   const xy = (i: number): Point => [points[i].x * width, points[i].y * height];
-  const mid = (i: number): Point => [
-    (xy(i)[0] + xy(i + 1)[0]) / 2,
-    (xy(i)[1] + xy(i + 1)[1]) / 2,
+  const has = (...indices: number[]) =>
+    indices.every((i) => visible(points[i]));
+  const mid = (a: number, b: number): Point => [
+    (xy(a)[0] + xy(b)[0]) / 2,
+    (xy(a)[1] + xy(b)[1]) / 2,
   ];
-  const ear = mid(7),
-    shoulder = mid(11),
-    hip = mid(23);
-  if (
-    shoulder[1] - ear[1] < height * 0.035 ||
-    hip[1] - shoulder[1] < height * 0.09 ||
-    Math.abs(points[11].x - points[12].x) < 0.06
-  )
-    return null;
-  const r = {
-    back: angle(ear, shoulder, hip),
-    neck: angle(xy(11), ear, xy(12)),
-    shoulder: 100 * Math.abs(points[11].y - points[12].y),
-  };
-  return Object.values(r).every(Number.isFinite) ? r : null;
+  const pair = (a: number, b: number, minWidth: number) =>
+    has(a, b) && Math.abs(points[a].x - points[b].x) >= minWidth;
+  const r: Reading = {};
+  const eyes = pair(2, 5, 0.018);
+  const ears = pair(7, 8, 0.025);
+  // Prefer the line between eyes. A tilted head can still be measured without the torso.
+  if (eyes || ears) {
+    const [a, b] = eyes ? [2, 5] : [7, 8];
+    r.tilt =
+      (Math.atan2(
+        Math.abs(xy(a)[1] - xy(b)[1]),
+        Math.abs(xy(a)[0] - xy(b)[0]),
+      ) *
+        180) /
+      Math.PI;
+  }
+  const shoulders = pair(11, 12, 0.06);
+  if (shoulders) {
+    const center = mid(11, 12);
+    r.shoulder = 100 * Math.abs(points[11].y - points[12].y);
+    const head = eyes ? mid(2, 5) : ears ? mid(7, 8) : has(0) ? xy(0) : null;
+    if (head && center[1] - head[1] > height * 0.035) {
+      r.offset =
+        (100 * Math.abs(head[0] - center[0])) / Math.abs(xy(11)[0] - xy(12)[0]);
+    }
+    // Keep the original midpoint measurement when both ears are visible.
+    const ear = has(7, 8) ? mid(7, 8) : null;
+    const above = ear && center[1] - ear[1] > height * 0.035;
+    if (above) r.neck = angle(xy(11), ear, xy(12));
+    if (has(23, 24)) {
+      const hip = mid(23, 24);
+      if (hip[1] - center[1] > height * 0.09) {
+        r.torso =
+          (Math.atan2(Math.abs(hip[0] - center[0]), hip[1] - center[1]) * 180) /
+          Math.PI;
+        if (above) r.back = angle(ear, center, hip);
+      }
+    }
+  }
+  // In profile, use one continuous visible side and never infer a missing joint.
+  for (const side of [0, 1]) {
+    const ear = 7 + side,
+      shoulder = 11 + side,
+      hip = 23 + side;
+    if (
+      !shoulders &&
+      r.profile == null &&
+      has(ear, shoulder, hip) &&
+      points[shoulder].y - points[ear].y > 0.035 &&
+      points[hip].y - points[shoulder].y > 0.09
+    )
+      r.profile = angle(xy(ear), xy(shoulder), xy(hip));
+    for (const start of [shoulder, hip]) {
+      if (!has(start, start + 2, start + 4)) continue;
+      const joint = angle(xy(start), xy(start + 2), xy(start + 4));
+      if (start === hip) r[side ? "rightKnee" : "leftKnee"] = joint;
+      else r[side ? "rightElbow" : "leftElbow"] = joint;
+    }
+  }
+  for (const key of metricKeys) if (!Number.isFinite(r[key])) delete r[key];
+  return Object.keys(r).length ? r : null;
 }
+
+const feedback: Record<Check, string> = {
+  back: "Bring your head back over your shoulders and sit comfortably tall.",
+  profile:
+    "Your ear, shoulder and hip are out of line in side view. Try sitting comfortably tall.",
+  shoulder:
+    "One shoulder appears higher. Relax both shoulders and check that your camera is level.",
+  tilt: "Your head appears tilted. Gently level your head if comfortable.",
+  offset:
+    "Your head looks off-center. Bring it back over the middle of your shoulders.",
+  torso:
+    "Your torso appears to lean sideways. Try centering your shoulders over your hips.",
+};
 export function classify(
   r: Reading,
   sensitivity: number,
   baseline: Reading | null,
 ) {
   const adjustment = sensitivity - 2;
-  const back = Math.max(155, (baseline?.back ?? 0) - 10) - adjustment * 5;
-  const gap = 4 + Math.min(1.5, baseline?.shoulder ?? 0) + adjustment;
-  const status: Status =
-    r.back >= back && r.shoulder < gap
-      ? "good"
-      : r.back >= back - 20 && r.shoulder < gap + 3
-        ? "okay"
-        : "bad";
-  return {
-    status,
-    tip:
-      status === "good"
-        ? "You’re within your target range."
-        : r.shoulder >= gap
-          ? "Relax your shoulders and check that your camera is level."
-          : "Sit comfortably tall and bring your head back over your shoulders.",
+  const limits: Record<Check, [number, number]> = {
+    back: [155, 20],
+    profile: [155, 20],
+    shoulder: [4, 3],
+    tilt: [7, 7],
+    offset: [12, 10],
+    torso: [8, 7],
   };
+  let status: Status | null = null;
+  let issue: Check | null = null;
+  for (const key of checks) {
+    if (r[key] == null) continue;
+    const [target, margin] = limits[key];
+    const ref = baseline?.[key];
+    const alignment = key === "back" || key === "profile";
+    const threshold = alignment
+      ? Math.max(target, (ref ?? 0) - 10) - 5 * adjustment
+      : target + Math.min(target * 0.375, ref ?? 0) + (adjustment * target) / 4;
+    const delta = alignment ? threshold - r[key] : r[key] - threshold;
+    const next: Status = alignment
+      ? delta <= 0
+        ? "good"
+        : delta <= margin
+          ? "okay"
+          : "bad"
+      : delta < 0
+        ? "good"
+        : delta < margin
+          ? "okay"
+          : "bad";
+    if (status === null || status === "good" || next === "bad") {
+      status = next;
+      issue = next === "good" ? null : key;
+    }
+    if (status === "bad") break;
+  }
+  const joint = metricKeys.find(
+    (k) => (k.includes("Elbow") || k.includes("Knee")) && r[k] != null,
+  );
+  let tip = "Waiting for a reliable measurement.";
+  if (joint) {
+    const name = metrics[joint][0].replace(" bend", "");
+    const position =
+      r[joint] >= 155
+        ? "nearly straight"
+        : r[joint] >= 110
+          ? "partly bent"
+          : r[joint] >= 70
+            ? "bent at about a right angle"
+            : "sharply bent";
+    tip =
+      name +
+      " appears " +
+      position +
+      ". Joint angles alone do not count toward the posture score.";
+  }
+  if (issue) tip = feedback[issue];
+  else if (status) {
+    if (r.back != null)
+      tip = "Your head, shoulders and torso are within your target range.";
+    else if (r.profile != null)
+      tip = "Your visible ear, shoulder and hip are aligned in side view.";
+    else if (r.torso != null)
+      tip = "Your torso looks upright and your shoulders appear level.";
+    else if (r.offset != null)
+      tip = "Your head appears centered above level shoulders.";
+    else if (r.shoulder != null) tip = "Your shoulders appear level.";
+    else tip = "Your head appears level. Only sideways tilt is being measured.";
+  }
+  return { status, tip, issue };
 }
-
 // One clock per session. A missing observation breaks both calibration and the alert streak.
 export class Tracker {
   summary = fresh();
   samples: Sample[] = [];
   reading: Reading | null = null;
   status: Status | null = null;
-  tip = "Frame your ears, shoulders and hips.";
+  tip = "Looking for visible body landmarks.";
+  private issue: Check | null = null;
   baseline: Reading | null = null;
   calibrating = false;
   progress = 0;
@@ -144,6 +292,12 @@ export class Tracker {
   private streak = 0;
   private held = 0;
 
+  private sample(now: number, r: Reading) {
+    if (now - this.lastSample >= 1000) {
+      this.samples.push({ ...r, time: Date.now(), status: this.status });
+      this.lastSample = now;
+    }
+  }
   pause() {
     this.last = null;
     this.streak = 0;
@@ -170,61 +324,77 @@ export class Tracker {
     const wasTracking = !!this.status;
     this.last = now;
     this.reading = r;
-    if (dt > 1500 || !r) {
+    const assessment = r ? classify(r, cfg.sensitivity, this.baseline) : null;
+    if (dt > 1500 || !assessment?.status) {
       this.streak = 0;
+      this.issue = null;
       this.clearCalibration();
       if (!this.calibrating) this.summary.missing += dt;
       this.status = null;
-      this.tip = "Move back until both ears, shoulders and hips are visible.";
+      this.tip =
+        dt > 1500
+          ? "Tracking is resuming."
+          : (assessment?.tip ??
+            "Waiting for a visible face or body. Scoring and reminders are paused.");
+      if (r && !this.calibrating && dt <= 1500) this.sample(now, r);
       return false;
     }
     if (this.calibrating) {
-      if (r.back < 150 || r.shoulder > 6) {
+      // Retain only checks visible throughout the calibration window.
+      let stable = checks.filter(
+        (k) =>
+          r[k] != null &&
+          (k === "back" || k === "profile"
+            ? r[k] >= 150
+            : r[k] <= { shoulder: 6, tilt: 12, offset: 19, torso: 13 }[k]),
+      );
+      if (!stable.length) {
         this.clearCalibration();
-        this.tip = "Sit upright with your shoulders level to set a baseline.";
+        this.tip = "Hold a comfortable, upright position to set a baseline.";
         return false;
       }
       const first = this.calibration[0];
-      if (
-        first &&
-        (Math.abs(first.back - r.back) > 7 ||
-          Math.abs(first.shoulder - r.shoulder) > 2)
-      )
-        this.clearCalibration();
-      if (this.calibration.length) this.held += dt;
-      this.calibration.push(r);
+      if (first) {
+        const shared = stable.filter(
+          (k) =>
+            first[k] != null &&
+            Math.abs(first[k] - r[k]) <= (k === "shoulder" ? 2 : 7),
+        );
+        if (!shared.length) this.clearCalibration();
+        else {
+          stable = shared;
+          this.held += dt;
+          for (const key of checks)
+            if (!shared.includes(key)) delete first[key];
+        }
+      }
+      this.calibration.push(Object.fromEntries(stable.map((k) => [k, r[k]])));
       this.progress = Math.min(100, Math.floor(this.held / 40));
-      this.tip = "Hold your position while we measure your baseline.";
+      this.tip = "Hold still while we measure your visible posture.";
       if (this.held >= 4000 && this.calibration.length >= 8) {
-        const average = (key: keyof Reading) =>
-          this.calibration.reduce((sum, item) => sum + item[key], 0) /
-          this.calibration.length;
-        this.baseline = {
-          back: average("back"),
-          shoulder: average("shoulder"),
-          neck: average("neck"),
-        };
+        this.baseline = {};
+        for (const k of stable)
+          this.baseline[k] =
+            this.calibration.reduce((sum, entry) => sum + entry[k], 0) /
+            this.calibration.length;
         this.calibrating = false;
         this.tip = "Calibration complete.";
       }
       return false;
     }
-    const { status, tip } = classify(r, cfg.sensitivity, this.baseline);
+    const { status, tip, issue } = assessment;
     const elapsed = wasTracking ? dt : 0;
     this.streak =
-      status === "bad"
-        ? this.status === "bad"
-          ? this.streak + elapsed
-          : 0
+      status === "bad" && this.status === "bad" && issue === this.issue
+        ? this.streak + elapsed
         : 0;
     this.status = status;
+    this.issue = issue;
     this.tip = tip;
     this.summary[status] += elapsed;
+    if (r.back == null) this.summary.partial += elapsed;
+    this.sample(now, r);
     const total = duration(this.summary);
-    if (now - this.lastSample >= 1000) {
-      this.samples.push({ ...r, time: Date.now(), status });
-      this.lastSample = now;
-    }
     if (!cfg.breakMinutes) this.dismissBreak();
     else if (total - this.lastBreak >= cfg.breakMinutes * 60000)
       this.breakDue = true;

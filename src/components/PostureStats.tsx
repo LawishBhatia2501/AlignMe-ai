@@ -1,4 +1,6 @@
 import {
+  metrics,
+  metricKeys,
   score,
   duration,
   clock,
@@ -32,6 +34,11 @@ export function Breakdown({ s }: { s: Summary }) {
           </span>
         ))}
       </div>
+      {!!s.partial && (
+        <small className="partialTime">
+          {clock(s.partial)} scored without a full back measurement.
+        </small>
+      )}
     </>
   );
 }
@@ -52,7 +59,9 @@ export function Score({ s }: { s: Summary }) {
       </div>
       <div>
         <h2>Posture score</h2>
-        <small>Good time earns full credit, okay time earns half.</small>
+        <small>
+          Based on visible checks. Good earns full credit, okay earns half.
+        </small>
       </div>
     </div>
   );
@@ -64,18 +73,44 @@ export default function PostureStats({
   s: Summary;
   samples: Sample[];
 }) {
+  const latest = samples[samples.length - 1];
+  const key = metricKeys.find((k) => latest?.[k] != null);
   const last = samples.slice(-60);
+  const [name, unit, limit] = key ? metrics[key] : ["Live trend", "", 0];
+  const maximum = key
+    ? Math.max(limit, ...last.map((r) => Math.ceil(r[key] ?? 0)))
+    : 0;
+  let previous = false;
+  const line = key
+    ? last
+        .map((r, i) => {
+          if (r[key] == null) {
+            previous = false;
+            return "";
+          }
+          const cmd = previous ? "L" : "M";
+          previous = true;
+          return (
+            cmd +
+            (600 * i) / Math.max(1, last.length - 1) +
+            " " +
+            (92 - (90 * r[key]) / maximum)
+          );
+        })
+        .join(" ")
+    : "";
+
   return (
     <div className="panel readings">
       <div className="row">
-        <h2>Back angle</h2>
-        <small>Last 60 readings · 0–180°</small>
+        <h2>{name}</h2>
+        <small>Last 60 readings{key ? " · 0–" + maximum + unit : ""}</small>
       </div>
-      {last.length > 1 ? (
+      {line.includes("L") ? (
         <svg
           className="lineplot"
           role="img"
-          aria-label="Back angle over time"
+          aria-label={name + " over time"}
           viewBox="0 0 600 95"
           preserveAspectRatio="none"
         >
@@ -87,16 +122,12 @@ export default function PostureStats({
               strokeDasharray="4 3"
             />
           ))}
-          <polyline
+          <path
+            d={line}
             stroke="var(--green)"
             fill="none"
             vectorEffect="non-scaling-stroke"
             strokeWidth="2.5"
-            points={last
-              .map((p, i) =>
-                [(600 * i) / (last.length - 1), 92 - p.back / 2].join(","),
-              )
-              .join(" ")}
           />
         </svg>
       ) : (

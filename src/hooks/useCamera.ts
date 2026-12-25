@@ -1,30 +1,52 @@
 import { useEffect, useRef, useState } from "react";
-import type { Pose, Results } from "@mediapipe/pose";
-import { measure, type Reading } from "../utils/postureClassifier";
+import type { FaceDetection } from "@mediapipe/face_detection";
+import type { Pose, NormalizedLandmark } from "@mediapipe/pose";
+import { measure, visible, type Reading } from "../utils/postureClassifier";
 
 declare global {
   interface Window {
     Pose?: typeof Pose;
+    FaceDetection?: typeof FaceDetection;
   }
 }
-let pending: Promise<void> | undefined;
-function load() {
-  if (window.Pose) return Promise.resolve();
-  if (!pending)
-    pending = new Promise<void>((resolve, reject) => {
+const scripts = new Map<string, Promise<void>>();
+function load(name: "Pose" | "FaceDetection") {
+  if (window[name]) return Promise.resolve();
+  if (!scripts.has(name)) {
+    const promise = new Promise<void>((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = "/pose/pose.js";
+      script.src =
+        name === "Pose" ? "/pose/pose.js" : "/pose/face_detection.js";
       script.onload = () =>
-        window.Pose ? resolve() : reject(Error("Pose library unavailable"));
-      script.onerror = () => reject(Error("Pose library unavailable"));
+        window[name] ? resolve() : reject(Error("Model unavailable"));
+      script.onerror = () => reject(Error("Model unavailable"));
       document.head.appendChild(script);
-    }).catch((error) => {
-      pending = undefined;
-      throw error;
+    }).catch((e) => {
+      scripts.delete(name);
+      throw e;
     });
-  return pending;
+    scripts.set(name, promise);
+  }
+  return scripts.get(name);
 }
-
+const connections = [
+  [2, 5],
+  [7, 11],
+  [8, 12],
+  [11, 12],
+  [11, 23],
+  [12, 24],
+  [23, 24],
+  [11, 13],
+  [13, 15],
+  [12, 14],
+  [14, 16],
+  [23, 25],
+  [25, 27],
+  [24, 26],
+  [26, 28],
+];
+const locateFile = (file: string) => "/pose/" + file;
 export function useCamera(
   active: boolean,
   frame: (reading: Reading | null) => void,
@@ -46,6 +68,10 @@ export function useCamera(
       model: Pose,
       raf: number,
       timeout: number;
+    let face: FaceDetection | undefined;
+    let points: NormalizedLandmark[] | undefined;
+    let eyes: NormalizedLandmark[] | undefined;
+    let fallbackStarted = false;
     function stop() {
       stopped = true;
       cancelAnimationFrame(raf);
@@ -54,6 +80,8 @@ export function useCamera(
       if (el) el.srcObject = null;
       model?.close().catch(() => {});
       model = undefined;
+      face?.close().catch(() => {});
+      face = undefined;
     }
     function error(message: string) {
       if (stopped) return;
@@ -67,8 +95,7 @@ export function useCamera(
         30000,
       );
     }
-    function results(result: Results) {
-      if (stopped) return;
+    function draw(p: NormalizedLandmark[], reading: Reading | null) {
       const c = canvas.current,
         ctx = c?.getContext("2d");
       if (!ctx) return;
@@ -77,43 +104,80 @@ export function useCamera(
         c.height = el.videoHeight;
       }
       ctx.clearRect(0, 0, c.width, c.height);
-      const p = result.poseLandmarks;
-      const r = measure(p, c.width, c.height);
-      if (r) {
-        ctx.strokeStyle = "#54f6c6";
-        ctx.lineWidth = c.width / 320;
-        ctx.lineJoin = "round";
-        for (const indices of [
-          [7, 11, 23, 24, 12, 8],
-          [11, 12],
-        ]) {
-          ctx.beginPath();
-          for (const i of indices)
-            ctx.lineTo(p[i].x * c.width, p[i].y * c.height);
-          ctx.stroke();
-        }
-        for (const i of [7, 8, 11, 12, 23, 24]) {
-          ctx.beginPath();
-          ctx.arc(
-            p[i].x * c.width,
-            p[i].y * c.height,
-            c.width / 130,
-            0,
-            Math.PI * 2,
-          );
-          ctx.fillStyle = "#fff";
-          ctx.fill();
-          ctx.stroke();
-        }
+      if (!reading) return;
+      ctx.strokeStyle = "#54f6c6";
+      ctx.lineWidth = c.width / 320;
+      const joints = new Set<number>();
+      ctx.beginPath();
+      for (const [a, b] of connections) {
+        if (!visible(p[a]) || !visible(p[b])) continue;
+        joints.add(a);
+        joints.add(b);
+        ctx.moveTo(p[a].x * c.width, p[a].y * c.height);
+        ctx.lineTo(p[b].x * c.width, p[b].y * c.height);
       }
-      setReady(true);
-      watchdog();
-      callbacks.current.frame(r);
+      ctx.stroke();
+      for (const i of joints) {
+        ctx.beginPath();
+        ctx.arc(
+          p[i].x * c.width,
+          p[i].y * c.height,
+          c.width / 130,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fillStyle = "#fff";
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    async function startFace() {
+      fallbackStarted = true;
+      await load("FaceDetection");
+      if (stopped) return;
+      face = new window.FaceDetection({ locateFile });
+      face.setOptions({ model: "short", minDetectionConfidence: 0.75 });
+      face.onResults(({ detections }) => {
+        if (detections?.length !== 1) return;
+        const pair = detections[0].landmarks;
+        if (!pair?.[0] || !pair[1]) return;
+        // The face model reports the two eyes first. Only these points are
+        // used, never joined to an unrelated pose.
+        eyes = [];
+        eyes[2] = { ...pair[0], visibility: 1 };
+        eyes[5] = { ...pair[1], visibility: 1 };
+      });
     }
     async function step() {
       if (stopped) return;
       try {
-        if (el.readyState >= 2) await model.send({ image: el });
+        if (el.readyState >= 2) {
+          points = undefined;
+          await model.send({ image: el });
+          if (stopped) return;
+          let r = measure(points, el.videoWidth, el.videoHeight);
+          if (!r && !fallbackStarted)
+            void startFace().catch(() => {
+              face = undefined;
+            });
+          if (!r && face) {
+            eyes = undefined;
+            try {
+              await face.send({ image: el });
+              if (stopped) return;
+              points = eyes;
+              r = measure(points, el.videoWidth, el.videoHeight);
+            } catch {
+              face?.close().catch(() => {});
+              face = undefined;
+            }
+          }
+          if (stopped) return;
+          draw(points, r);
+          setReady(true);
+          watchdog();
+          callbacks.current.frame(r);
+        }
         if (!stopped) raf = requestAnimationFrame(step);
       } catch {
         error("Tracking stopped. Check camera access and retry.");
@@ -137,9 +201,9 @@ export function useCamera(
           error("Camera disconnected. Reconnect and retry.");
         el.srcObject = stream;
         watchdog();
-        await Promise.all([el.play(), load()]);
+        await Promise.all([el.play(), load("Pose")]);
         if (stopped) return;
-        model = new window.Pose({ locateFile: (file) => "/pose/" + file });
+        model = new window.Pose({ locateFile });
         model.setOptions({
           modelComplexity: 1,
           smoothLandmarks: true,
@@ -147,7 +211,9 @@ export function useCamera(
           minTrackingConfidence: 0.6,
           minDetectionConfidence: 0.6,
         });
-        model.onResults(results);
+        model.onResults((result) => {
+          points = result.poseLandmarks;
+        });
         step();
       } catch (e) {
         error(

@@ -20,7 +20,15 @@ import {
 import { toast } from "sonner";
 import { useApp } from "@/hooks/useApp";
 import { useCamera } from "@/hooks/useCamera";
-import { Tracker, duration, clock } from "@/utils/postureClassifier";
+import {
+  Tracker,
+  duration,
+  clock,
+  scope,
+  metricKeys,
+  metrics,
+  type Reading,
+} from "@/utils/postureClassifier";
 import {
   api,
   csv,
@@ -155,17 +163,17 @@ export default function PostureDetector() {
     csv("alignme-readings", [
       [
         "Time (UTC)",
-        "Back (degrees)",
-        "Shoulder gap (%)",
-        "Neck reference (degrees)",
+        "View",
+        ...metricKeys.map(
+          (key) => metrics[key][0] + " (" + metrics[key][1] + ")",
+        ),
         "Status",
       ],
       ...t.samples.map((x) => [
         new Date(x.time).toISOString(),
-        x.back.toFixed(1),
-        x.shoulder.toFixed(1),
-        x.neck.toFixed(1),
-        x.status,
+        scope(x).replace(",", ""),
+        ...metricKeys.map((key) => x[key]?.toFixed(1) ?? ""),
+        x.status ?? "Reference only",
       ]),
     ]);
   }
@@ -180,10 +188,12 @@ export default function PostureDetector() {
       : t.calibrating
         ? "Calibrating"
         : !t.status
-          ? "Adjust framing"
+          ? t.reading
+            ? "Reference only"
+            : "Waiting for a person"
           : {
-              good: "Good posture",
-              okay: "Okay posture",
+              good: t.reading?.back != null ? "Good posture" : "Within range",
+              okay: "Slight deviation",
               bad: "Adjust posture",
             }[t.status];
   return (
@@ -242,7 +252,7 @@ export default function PostureDetector() {
           <section className="panel cameraCard">
             <div className="row">
               <strong className="camState">
-                <i className={running && ready ? "good" : ""} />
+                <i className={running && ready && t.status ? t.status : ""} />
                 {status}
               </strong>
               <span className="timer">
@@ -253,6 +263,12 @@ export default function PostureDetector() {
             <div className="feed">
               <video ref={video} playsInline muted hidden={!running} />
               <canvas ref={canvas} hidden={!running || !ready} />
+              {running && ready && t.reading && (
+                <span className="viewLabel">
+                  <ScanLine size={16} />
+                  {scope(t.reading)}
+                </span>
+              )}
               {(!running || !ready) && (
                 <div className="cameraIntro">
                   {ended ? <Check /> : running ? <ScanLine /> : <CameraOff />}
@@ -276,7 +292,7 @@ export default function PostureDetector() {
                           : "Save the summary on this device."
                       : running
                         ? "Allow camera access and wait for the pose model to load."
-                        : "Face the camera in good light. Keep both ears, shoulders and hips in the frame."}
+                        : "Sit naturally. AlignMe checks what’s visible, even if the camera only shows your face or shoulders."}
                   </p>
                   {!running && !ended && (
                     <button className="cta" onClick={launch}>
@@ -361,6 +377,12 @@ export default function PostureDetector() {
                   {ended ? "New session" : "Reset"}
                 </button>
               )}
+              {!valid && t.samples.length > 0 && (
+                <button className="secondary" onClick={download}>
+                  <Download />
+                  Readings CSV
+                </button>
+              )}
               {ended && (
                 <>
                   <button className="secondary" onClick={download}>
@@ -385,38 +407,75 @@ export default function PostureDetector() {
             <Score s={s} />
             <Breakdown s={s} />
           </section>
-          <section className="panel">
-            <h2>Live measurements</h2>
-            {(
-              [
-                ["Back alignment", t.reading?.back, "°"],
-                ["Shoulder height gap", t.reading?.shoulder, "%"],
-                ["Neck reference", t.reading?.neck, "°"],
-              ] as const
-            ).map(([label, n, unit]) => (
-              <div className="metric row" key={label}>
-                <span>{label}</span>
-                <strong>{n == null ? "—" : n.toFixed(1) + unit}</strong>
-              </div>
-            ))}
-            <small>
-              Shoulder gap is a percentage of frame height. Neck angle is for
-              reference only.
-            </small>
-          </section>
+          <Measurements reading={t.reading} />
           <section className="panel mint">
             <ScanLine />
             <h2>Personal calibration</h2>
             <p>
               {t.baseline
                 ? "Baseline set at " +
-                  t.baseline.back.toFixed(1) +
-                  "°. Recalibrate if you move your camera."
-                : "Choose Calibrate below the camera preview, then sit comfortably upright for four seconds. Until then, standard thresholds apply."}
+                  metricKeys
+                    .filter((k) => t.baseline[k] != null)
+                    .map(
+                      (k) =>
+                        metrics[k][0].toLowerCase() +
+                        " " +
+                        t.baseline[k].toFixed(1) +
+                        metrics[k][1],
+                    )
+                    .join(" · ") +
+                  ". New measurements use standard thresholds."
+                : "Choose Calibrate, then sit comfortably for four seconds. Only consistently visible areas are calibrated."}
             </p>
           </section>
         </div>
       </div>
     </>
+  );
+}
+
+function Measurements({ reading: r }: { reading: Reading | null }) {
+  const available = metricKeys.filter((key) => r?.[key] != null);
+  return (
+    <section className="panel measurements">
+      <h2>Live measurements</h2>
+      {!available.length ? (
+        <p>
+          Visible areas are measured independently. A close-up can show head
+          tilt, and a wider view can add shoulders and torso.
+        </p>
+      ) : (
+        <>
+          {available.map((key) => (
+            <div className="metric row" key={key}>
+              <span>{metrics[key][0]}</span>
+              <strong>
+                {r[key].toFixed(1)}
+                {metrics[key][1]}
+              </strong>
+            </div>
+          ))}
+          <div className="metricNotes">
+            {r.shoulder != null && (
+              <small>Shoulder gap is a percentage of frame height.</small>
+            )}
+            {r.offset != null && (
+              <small>Head offset is measured relative to shoulder width.</small>
+            )}
+            {r.tilt != null && (
+              <small>
+                Head tilt measures sideways tilt relative to the camera.
+              </small>
+            )}
+            {r.back == null && r.profile == null && (
+              <small>Back alignment is excluded from this reading.</small>
+            )}
+            {available.some(
+              (k) => k === "neck" || k.includes("Elbow") || k.includes("Knee"),
+            ) && <small>Neck and limb angles are for reference only.</small>}
+          </div>
+        </>
+      )}
+    </section>
   );
 }

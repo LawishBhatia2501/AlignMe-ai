@@ -8,3 +8,9 @@ for (const file of readdirSync(src)) {
   )
     copyFileSync(src + "/" + file, "public/pose/" + file);
 }
+
+const face = "node_modules/@mediapipe/face_detection";
+for (const file of readdirSync(face)) {
+  if (/\.(js|data|wasm|binarypb|tflite)$/.test(file) && !file.includes("_full"))
+    copyFileSync(face + "/" + file, "public/pose/" + file);
+}

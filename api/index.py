@@ -86,6 +86,7 @@ class Summary(BaseModel):
     okay: int = Field(ge=0)
     bad: int = Field(ge=0)
     missing: int = Field(ge=0)
+    partial: int | None = Field(default=None, ge=0)
     reminders: int = Field(ge=0, le=20000)
 
 
@@ -200,13 +201,13 @@ def history(request: Request):
 @app.post("/api/sessions")
 def save(body: Summary, request: Request):
     duration = body.good + body.okay + body.bad
-    if not duration or duration + body.missing > 86400000 or body.date > time.time()*1000+300000:
+    if not duration or (body.partial or 0) > duration or duration + body.missing > 86400000 or body.date > time.time()*1000+300000:
         raise HTTPException(400, "Check your session length and device clock.")
     with database() as db:
         uid, _ = owner(db, request)
         db.execute("SELECT id FROM members WHERE id=%s FOR UPDATE", (uid,))
         db.execute("INSERT INTO summaries VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                   (uid, body.id, body.date, Jsonb(body.model_dump(mode="json"))))
+                   (uid, body.id, body.date, Jsonb(body.model_dump(mode="json", exclude_none=True))))
         db.execute("DELETE FROM summaries WHERE owner=%s AND id IN "
                    "(SELECT id FROM summaries WHERE owner=%s ORDER BY created DESC OFFSET 500)",
                    (uid, uid))
