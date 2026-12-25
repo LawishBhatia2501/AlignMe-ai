@@ -171,3 +171,15 @@ test("head-only calibration, partial time and separate alert streaks", () => {
   assert.equal(t.status, null);
   assert.equal(t.reading, null);
 });
+
+test("a slow frame reports current posture without scoring the processing gap", () => {
+  const t = new Tracker();
+  t.frame(0, { shoulder: 0 }, defaults);
+  t.frame(500, { shoulder: 0 }, defaults);
+  t.frame(3500, { tilt: 25 }, defaults);
+  assert.equal(t.status, "bad");
+  assert.match(t.tip, /tilted/);
+  assert.equal(t.summary.missing, 3000);
+  assert.equal(duration(t.summary), 500);
+  assert.equal(t.summary.reminders, 0);
+});

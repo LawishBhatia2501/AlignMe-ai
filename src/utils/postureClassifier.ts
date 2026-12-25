@@ -321,22 +321,24 @@ export class Tracker {
   }
   frame(now: number, r: Reading | null, cfg: Settings) {
     const dt = this.last === null ? 0 : Math.max(0, now - this.last);
-    const wasTracking = !!this.status;
+    const gap = dt > 1500;
+    const wasTracking = !!this.status && !gap;
     this.last = now;
     this.reading = r;
     const assessment = r ? classify(r, cfg.sensitivity, this.baseline) : null;
-    if (dt > 1500 || !assessment?.status) {
+    // Do not score a processing delay, but still give feedback for the new frame.
+    if (gap || !assessment?.status) {
       this.streak = 0;
       this.issue = null;
       this.clearCalibration();
       if (!this.calibrating) this.summary.missing += dt;
       this.status = null;
+    }
+    if (!assessment?.status) {
       this.tip =
-        dt > 1500
-          ? "Tracking is resuming."
-          : (assessment?.tip ??
-            "Waiting for a visible face or body. Scoring and reminders are paused.");
-      if (r && !this.calibrating && dt <= 1500) this.sample(now, r);
+        assessment?.tip ??
+        "Waiting for a visible face or body. Scoring and reminders are paused.";
+      if (r && !this.calibrating) this.sample(now, r);
       return false;
     }
     if (this.calibrating) {
