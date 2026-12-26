@@ -13,8 +13,12 @@ AlignMe uses MediaPipe Pose and Face Detection in your browser to give feedback 
 1. Choose **Start monitoring** and **Enable camera**. Sit naturally in good light with a level camera. The monitor adapts to close-ups, laptop views and wider shots. Your hips can stay behind the desk.
 2. Select **Calibrate** and sit comfortably upright for four seconds. You can recalibrate after moving your camera. Calibration personalizes only the checks that stay visible. Other checks use standard thresholds.
 3. Open **Settings** to change sensitivity, sound, the duration of a sustained deviation, the reminder interval and movement breaks. Keep the tab visible while working. Pausing or hiding the tab releases the camera.
-4. After at least one tracked second, choose **End session**. Download readings or a summary as CSV before leaving. Select **Save session** to keep the summary.
+4. After at least one tracked second, choose **End session**. Review the range and reading count for each visible area. Download **Readings CSV** to keep the details or select **Save session** to keep the summary.
 5. Open **Progress** to compare today, the past seven days and the past 30 days. Expand a session for details, delete individual summaries or export the history.
+
+**Live measurements** shows the current value, target and rating for each scored check. For example, if the webcam only sees your face, the monitor can report sideways head tilt. It leaves your back out of the score. Values marked *Reference only* never affect the rating.
+
+Use **Measurement trend** to switch between metrics from the last 60 readings. Breaks in the line show pauses or missing observations. The chart and ranges stay in the browser until you start a new session or leave the monitor.
 
 ![Camera setup and monitoring controls](docs/monitor.png)
 
@@ -88,4 +92,4 @@ npm run e2e
 npm run build
 ```
 
-[GitHub Actions](.github/workflows/verify.yml) runs the checks with PostgreSQL and Chromium. The browser tests use a synthetic camera and deterministic landmarks to exercise calibration, mute, reset, CSV export, history and cross-browser account sync.
+[GitHub Actions](.github/workflows/verify.yml) runs the checks with PostgreSQL and Chromium. The browser tests use a synthetic camera and deterministic landmarks to exercise partial views, calibration, trends, session ranges, mute, reset, CSV export, history and cross-browser account sync.

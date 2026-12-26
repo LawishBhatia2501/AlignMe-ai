@@ -963,3 +963,51 @@ body {
     order: -2;
   }
 }
+.metric small {
+  display: block;
+  margin-top: 2px;
+}
+.metricValue {
+  text-align: right;
+}
+.metricValue i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+}
+.metricNotes summary {
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 700;
+}
+.metricNotes small {
+  display: block;
+  margin-top: 8px;
+}
+.trendHeading,
+.trendLabels {
+  flex-wrap: wrap;
+}
+.trendHeading select {
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--borderline);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+}
+.trendLabels {
+  margin-top: 12px;
+}
+.recap p {
+  color: var(--quiet);
+  font-size: 14px;
+  margin-top: 12px;
+}
+.recap b {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

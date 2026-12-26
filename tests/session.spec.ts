@@ -201,6 +201,16 @@ test("monitor adapts to close-ups and saves a partial session without inventing 
     metrics = page.locator(".measurements");
   await expect(view).toHaveText("Head & shoulders");
   await expect(metrics).toContainText("Head offset");
+  const tilt = metrics.locator(".metric").filter({ hasText: "Head tilt" });
+  await expect(tilt).toContainText("Target < 7°");
+  await expect(tilt).toContainText("Good");
+  await metrics.getByText("How to read these values").click();
+  await expect(metrics.getByText(/Back alignment is excluded/)).toBeVisible();
+  const trend = page.getByRole("combobox", { name: "Trend measurement" });
+  await trend.selectOption("tilt");
+  await expect(
+    page.getByRole("img", { name: /Head tilt in the last/ }),
+  ).toBeVisible();
   await expect(
     metrics.getByText("Back alignment", { exact: true }),
   ).toHaveCount(0);
@@ -212,6 +222,11 @@ test("monitor adapts to close-ups and saves a partial session without inventing 
   await mode("tilt");
   await expect(view).toHaveText("Head only");
   await expect(page.locator(".tip")).toContainText("tilted");
+  await expect(tilt).toContainText("Adjust");
+  await expect(trend).toHaveValue("tilt");
+  await expect
+    .poll(() => page.evaluate(() => document.body.scrollWidth <= innerWidth))
+    .toBe(true);
   await mode("fallback");
   await expect(page.locator(".tip")).toContainText("Your head appears level");
   await mode("multiple");
@@ -219,6 +234,14 @@ test("monitor adapts to close-ups and saves a partial session without inventing 
   await mode("head");
   await button(page, "End session").click();
   await expect(page.locator(".partialTime")).toBeVisible();
+  const recap = page.locator(".recap");
+  await expect(recap).toContainText("Head tilt");
+  await expect(recap).not.toContainText("Back alignment");
+  await expect(metrics).toHaveCount(0);
+  await expect(page.getByText("Personal calibration")).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.body.scrollWidth <= innerWidth))
+    .toBe(true);
   const download = page.waitForEvent("download");
   await button(page, "Readings CSV").click();
   const file = await download;

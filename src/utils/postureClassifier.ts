@@ -62,7 +62,11 @@ export type Summary = {
   partial?: number;
   legacy?: boolean;
 };
-export type Sample = Reading & { time: number; status: Status | null };
+export type Sample = Reading & {
+  time: number;
+  status: Status | null;
+  interrupted: boolean;
+};
 export const duration = (s: Summary) => s.good + s.okay + s.bad;
 export const score = (s: Summary) =>
   duration(s)
@@ -195,42 +199,57 @@ const feedback: Record<Check, string> = {
   torso:
     "Your torso appears to lean sideways. Try centering your shoulders over your hips.",
 };
+const limits: Record<Check, [number, number]> = {
+  back: [155, 20],
+  profile: [155, 20],
+  shoulder: [4, 3],
+  tilt: [7, 7],
+  offset: [12, 10],
+  torso: [8, 7],
+};
+
+export function checkMetric(
+  key: Metric,
+  value: number,
+  sensitivity: number,
+  baseline: Reading | null,
+) {
+  const check = checks.find((k) => k === key);
+  if (!check) return null;
+  const adjustment = sensitivity - 2;
+  const [target, margin] = limits[check];
+  const ref = baseline?.[key];
+  const alignment = key === "back" || key === "profile";
+  const threshold = alignment
+    ? Math.max(target, (ref ?? 0) - 10) - 5 * adjustment
+    : target + Math.min(target * 0.375, ref ?? 0) + (adjustment * target) / 4;
+  const delta = alignment ? threshold - value : value - threshold;
+  const status: Status = alignment
+    ? delta <= 0
+      ? "good"
+      : delta <= margin
+        ? "okay"
+        : "bad"
+    : delta < 0
+      ? "good"
+      : delta < margin
+        ? "okay"
+        : "bad";
+
+  return { status, threshold, alignment };
+}
+
 export function classify(
   r: Reading,
   sensitivity: number,
   baseline: Reading | null,
 ) {
-  const adjustment = sensitivity - 2;
-  const limits: Record<Check, [number, number]> = {
-    back: [155, 20],
-    profile: [155, 20],
-    shoulder: [4, 3],
-    tilt: [7, 7],
-    offset: [12, 10],
-    torso: [8, 7],
-  };
   let status: Status | null = null;
   let issue: Check | null = null;
   for (const key of checks) {
     if (r[key] == null) continue;
-    const [target, margin] = limits[key];
-    const ref = baseline?.[key];
-    const alignment = key === "back" || key === "profile";
-    const threshold = alignment
-      ? Math.max(target, (ref ?? 0) - 10) - 5 * adjustment
-      : target + Math.min(target * 0.375, ref ?? 0) + (adjustment * target) / 4;
-    const delta = alignment ? threshold - r[key] : r[key] - threshold;
-    const next: Status = alignment
-      ? delta <= 0
-        ? "good"
-        : delta <= margin
-          ? "okay"
-          : "bad"
-      : delta < 0
-        ? "good"
-        : delta < margin
-          ? "okay"
-          : "bad";
+
+    const { status: next } = checkMetric(key, r[key], sensitivity, baseline);
     if (status === null || status === "good" || next === "bad") {
       status = next;
       issue = next === "good" ? null : key;
@@ -287,6 +306,7 @@ export class Tracker {
   private calibration: Reading[] = [];
   private last: number | null = null;
   private lastSample = -1000;
+  private interrupted = true;
   private lastReminder = -Infinity;
   private lastBreak = 0;
   private streak = 0;
@@ -294,11 +314,18 @@ export class Tracker {
 
   private sample(now: number, r: Reading) {
     if (now - this.lastSample >= 1000) {
-      this.samples.push({ ...r, time: Date.now(), status: this.status });
+      this.samples.push({
+        ...r,
+        time: Date.now(),
+        status: this.status,
+        interrupted: this.interrupted,
+      });
+      this.interrupted = false;
       this.lastSample = now;
     }
   }
   pause() {
+    this.interrupted = true;
     this.last = null;
     this.streak = 0;
     this.reading = null;
@@ -322,6 +349,7 @@ export class Tracker {
   frame(now: number, r: Reading | null, cfg: Settings) {
     const dt = this.last === null ? 0 : Math.max(0, now - this.last);
     const gap = dt > 1500;
+    if (gap || !r) this.interrupted = true;
     const wasTracking = !!this.status && !gap;
     this.last = now;
     this.reading = r;

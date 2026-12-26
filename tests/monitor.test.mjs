@@ -7,6 +7,7 @@ import {
   score,
   duration,
   classify,
+  checkMetric,
   scope,
 } from "../src/utils/postureClassifier.ts";
 const upright = { back: 175, shoulder: 1, neck: 60 };
@@ -182,4 +183,42 @@ test("a slow frame reports current posture without scoring the processing gap", 
   assert.equal(t.summary.missing, 3000);
   assert.equal(duration(t.summary), 500);
   assert.equal(t.summary.reminders, 0);
+});
+
+test("targets respect calibration, sensitivity and exact rating boundaries", () => {
+  const baseline = { back: 178, tilt: 1 };
+  for (const [key, value, sensitivity, threshold, status] of [
+    ["back", 168, 2, 168, "good"],
+    ["back", 148, 2, 168, "okay"],
+    ["back", 147, 2, 168, "bad"],
+    ["tilt", 8, 2, 8, "okay"],
+    ["tilt", 15, 2, 8, "bad"],
+    ["shoulder", 4, 3, 5, "good"],
+    ["offset", 12, 1, 9, "okay"],
+  ]) {
+    const result = checkMetric(key, value, sensitivity, baseline);
+    assert.equal(result.threshold, threshold);
+    assert.equal(result.status, status);
+    assert.equal(
+      classify({ [key]: value }, sensitivity, baseline).status,
+      status,
+    );
+  }
+  assert.equal(checkMetric("neck", 40, 2, baseline), null);
+  assert.equal(checkMetric("leftKnee", 90, 2, baseline), null);
+});
+test("the trend breaks after a pause, tracking loss or a stalled frame", () => {
+  const t = new Tracker();
+  t.frame(0, upright, defaults);
+  t.frame(1000, upright, defaults);
+  t.pause();
+  t.frame(2000, upright, defaults);
+  t.frame(2200, null, defaults);
+  t.frame(3000, upright, defaults);
+  t.frame(5000, upright, defaults);
+  t.frame(6000, upright, defaults);
+  assert.deepEqual(
+    t.samples.map((s) => s.interrupted),
+    [true, false, true, true, true, false],
+  );
 });

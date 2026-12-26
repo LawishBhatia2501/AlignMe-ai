@@ -27,7 +27,9 @@ import {
   scope,
   metricKeys,
   metrics,
+  checkMetric,
   type Reading,
+  type Sample,
 } from "@/utils/postureClassifier";
 import {
   api,
@@ -407,34 +409,52 @@ export default function PostureDetector() {
             <Score s={s} />
             <Breakdown s={s} />
           </section>
-          <Measurements reading={t.reading} />
-          <section className="panel mint">
-            <ScanLine />
-            <h2>Personal calibration</h2>
-            <p>
-              {t.baseline
-                ? "Baseline set at " +
-                  metricKeys
-                    .filter((k) => t.baseline[k] != null)
-                    .map(
-                      (k) =>
-                        metrics[k][0].toLowerCase() +
-                        " " +
-                        t.baseline[k].toFixed(1) +
-                        metrics[k][1],
-                    )
-                    .join(" · ") +
-                  ". New measurements use standard thresholds."
-                : "Choose Calibrate, then sit comfortably for four seconds. Only consistently visible areas are calibrated."}
-            </p>
-          </section>
+          {ended ? (
+            <SessionRecap samples={t.samples} />
+          ) : (
+            <>
+              <Measurements
+                reading={t.reading}
+                baseline={t.baseline}
+                sensitivity={settings.sensitivity}
+              />
+              <section className="panel mint">
+                <ScanLine />
+                <h2>Personal calibration</h2>
+                <p>
+                  {t.baseline
+                    ? "Baseline set at " +
+                      metricKeys
+                        .filter((k) => t.baseline[k] != null)
+                        .map(
+                          (k) =>
+                            metrics[k][0].toLowerCase() +
+                            " " +
+                            t.baseline[k].toFixed(1) +
+                            metrics[k][1],
+                        )
+                        .join(" · ") +
+                      ". New measurements use standard thresholds."
+                    : "Choose Calibrate, then sit comfortably for four seconds. Only consistently visible areas are calibrated."}
+                </p>
+              </section>
+            </>
+          )}
         </div>
       </div>
     </>
   );
 }
 
-function Measurements({ reading: r }: { reading: Reading | null }) {
+function Measurements({
+  reading: r,
+  baseline,
+  sensitivity,
+}: {
+  reading: Reading | null;
+  baseline: Reading | null;
+  sensitivity: number;
+}) {
   const available = metricKeys.filter((key) => r?.[key] != null);
   return (
     <section className="panel measurements">
@@ -446,16 +466,44 @@ function Measurements({ reading: r }: { reading: Reading | null }) {
         </p>
       ) : (
         <>
-          {available.map((key) => (
-            <div className="metric row" key={key}>
-              <span>{metrics[key][0]}</span>
-              <strong>
-                {r[key].toFixed(1)}
-                {metrics[key][1]}
-              </strong>
-            </div>
-          ))}
-          <div className="metricNotes">
+          {available.map((key) => {
+            const [name, unit] = metrics[key];
+            const result = checkMetric(key, r[key], sensitivity, baseline);
+            return (
+              <div className="metric row" key={key}>
+                <div>
+                  <span>{name}</span>
+                  <small>
+                    {result
+                      ? `Target ${result.alignment ? "≥" : "<"} ${+result.threshold.toFixed(2)}${unit}`
+                      : "Reference only"}
+                  </small>
+                </div>
+                <div className="metricValue">
+                  <strong>
+                    {r[key].toFixed(1)}
+                    {unit}
+                  </strong>
+                  {result && (
+                    <small>
+                      <i className={result.status} />
+                      {
+                        { good: "Good", okay: "Okay", bad: "Adjust" }[
+                          result.status
+                        ]
+                      }
+                    </small>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          <details className="metricNotes">
+            <summary>How to read these values</summary>
+            <small>
+              The lowest rating among visible checks sets your current posture
+              rating. Calibration and sensitivity change the targets.
+            </small>
             {r.shoulder != null && (
               <small>Shoulder gap is a percentage of frame height.</small>
             )}
@@ -473,8 +521,57 @@ function Measurements({ reading: r }: { reading: Reading | null }) {
             {available.some(
               (k) => k === "neck" || k.includes("Elbow") || k.includes("Knee"),
             ) && <small>Neck and limb angles are for reference only.</small>}
-          </div>
+          </details>
         </>
+      )}
+    </section>
+  );
+}
+
+function SessionRecap({ samples }: { samples: Sample[] }) {
+  return (
+    <section className="panel recap">
+      <h2>Session ranges</h2>
+      {samples.length ? (
+        <>
+          <p>Lowest and highest values while each area was visible.</p>
+          {metricKeys.map((key) => {
+            let low = Infinity,
+              high = -Infinity,
+              count = 0;
+            for (const sample of samples) {
+              const value = sample[key];
+              if (value == null) continue;
+              low = Math.min(low, value);
+              high = Math.max(high, value);
+              count++;
+            }
+            if (!count) return null;
+            const [name, unit] = metrics[key];
+            const min = low.toFixed(1),
+              max = high.toFixed(1);
+            return (
+              <div key={key} className="metric row">
+                <div>
+                  {name}
+                  <small>
+                    {count} {count === 1 ? "reading" : "readings"}
+                  </small>
+                </div>
+                <b>
+                  {min === max ? min : min + "–" + max}
+                  {unit}
+                </b>
+              </div>
+            );
+          })}
+          <p>
+            Download the readings CSV to keep these details. Saved sessions
+            contain only the summary.
+          </p>
+        </>
+      ) : (
+        <p>No measurements were recorded during this session.</p>
       )}
     </section>
   );
