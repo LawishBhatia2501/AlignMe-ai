@@ -26,9 +26,24 @@ jobs:
       - run: npm ci && pip install -r requirements.txt uvicorn httpx==0.28.1
       - run: npm run lint && npm run typecheck && npm test && npm run build
       - run: python -m unittest discover -s tests
-      - name: Check monitoring, account sync and history in Chromium
+
+      - name: Prepare Chromium browser
+        timeout-minutes: 3
         run: |
-          npx playwright install --with-deps chromium
-          uvicorn api.index:app --port 5112 &
-          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:5112/api/account
-          npm run e2e
+          if command -v google-chrome >/dev/null; then
+            google-chrome --version
+            echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            npx playwright install --with-deps chromium
+          fi
+      - name: Start local API and check readiness
+        timeout-minutes: 1
+        run: |
+          uvicorn api.index:app --port 5112 > "$RUNNER_TEMP/api.log" 2>&1 &
+          curl --retry 8 --retry-delay 1 --retry-connrefused --max-time 3 -fsS http://127.0.0.1:5112/api/account || {
+            cat "$RUNNER_TEMP/api.log"
+            exit 1
+          }
+      - name: Check monitoring, account sync and history in Chromium
+        timeout-minutes: 5
+        run: npm run e2e
